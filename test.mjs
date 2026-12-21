@@ -13,6 +13,7 @@ const tools = {};
 let subagentsStub;
 let goalsStub;
 const goalCalls = [];
+let handleState;
 
 const ctx = {
   tools: {
@@ -27,7 +28,7 @@ const ctx = {
         sessionProjections: {
           register(def) {
             projectionDef = def;
-            return { stateOf() { return null; }, dispose() {} };
+            return { stateOf() { return handleState; }, dispose() {} };
           },
         },
         effect(factory) { factory(); return () => {}; },
@@ -318,6 +319,102 @@ assert.equal(fresh.goal.text, '持续研究目标：X');
 assert.equal(fresh.goal.status, 'active');
 assert.equal(fresh.goal.origin, 'goal');
 
+// 1h) A new task sets the round base; in-task wording tweaks do not; rows cap by code point.
+state = fold({
+  type: 'user/message',
+  seq: 40,
+  time: 2400,
+  data: { content: [{ type: 'text', text: '新目标' }], source: { kind: 'user' } },
+});
+assert.equal(state.goal.origin, 'user');
+assert.equal(projectionDef.wire.view(state).rounds, 0, 'new task resets displayed rounds');
+state = fold({
+  type: 'tool/call',
+  seq: 41,
+  time: 2450,
+  data: { callId: 'call-10', name: 'research_goal', arguments: JSON.stringify({ action: 'set', goal: '新目标', criteria: 'C' }) },
+});
+assert.equal(state.goal.text, '新目标');
+assert.equal(projectionDef.wire.view(state).rounds, 0);
+state = fold({
+  type: 'user/message',
+  seq: 42,
+  time: 2500,
+  data: { content: [{ type: 'text', text: 'x' }], source: { kind: 'goal', goalId: 'g', revision: 1, round: 3 } },
+});
+assert.equal(projectionDef.wire.view(state).rounds, 1, 'round 3 after new task shows as round 1');
+state = fold({
+  type: 'tool/call',
+  seq: 43,
+  time: 2550,
+  data: { callId: 'call-11', name: 'research_goal', arguments: JSON.stringify({ action: 'set', goal: '新目标（细化）', criteria: 'C2' }) },
+});
+assert.equal(state.goal.text, '新目标（细化）');
+assert.equal(projectionDef.wire.view(state).rounds, 1, 'in-task wording tweak keeps the displayed round');
+// A new task that happens to reuse the current goal text still restarts the display.
+state = fold({
+  type: 'user/message',
+  seq: 44,
+  time: 2600,
+  data: { content: [{ type: 'text', text: '新目标（细化）' }], source: { kind: 'user' } },
+});
+assert.equal(state.goal.origin, 'user');
+state = fold({
+  type: 'tool/call',
+  seq: 45,
+  time: 2650,
+  data: { callId: 'call-12', name: 'research_goal', arguments: JSON.stringify({ action: 'set', goal: '新目标（细化）', criteria: 'C2' }) },
+});
+assert.equal(projectionDef.wire.view(state).rounds, 0);
+state = fold({
+  type: 'user/message',
+  seq: 46,
+  time: 2700,
+  data: { content: [{ type: 'text', text: 'x' }], source: { kind: 'goal', goalId: 'g', revision: 1, round: 4 } },
+});
+assert.equal(projectionDef.wire.view(state).rounds, 1, 'same-text new task restarts display at round 1');
+state = fold({
+  type: 'assistant/message',
+  seq: 47,
+  time: 2800,
+  data: { message: { role: 'assistant', content: [{ type: 'text', text: 'A'.repeat(20000) }] } },
+});
+const longMsg = projectionDef.wire.view(state).messages.slice(-1)[0];
+assert.equal(longMsg.text.length, 8001, 'assistant message capped at 8000 + ellipsis');
+state = fold({
+  type: 'assistant/message',
+  seq: 48,
+  time: 2850,
+  data: { message: { role: 'assistant', content: [{ type: 'text', text: '😀'.repeat(9000) }] } },
+});
+const emojiMsg = projectionDef.wire.view(state).messages.slice(-1)[0];
+assert.equal(Array.from(emojiMsg.text).length, 8001, 'emoji message capped by code point');
+assert.ok(emojiMsg.text.endsWith('…'), 'ellipsis appended');
+
+// 1i) A newly created built-in goal restarts round numbering at 1.
+state = fold({
+  type: 'goal/change',
+  seq: 49,
+  time: 2900,
+  data: {
+    kind: 'goal/change',
+    version: 1,
+    operation: 'create',
+    goal: { id: 'goal-3', revision: 1, objective: '新目标（细化）', phase: 'active', maxGoalRounds: 1000000 },
+    roundsStarted: 0,
+    createdAt: 1,
+    updatedAt: 2900,
+  },
+});
+assert.equal(projectionDef.wire.view(state).rounds, 0, 'new built-in goal restarts display');
+state = fold({
+  type: 'user/message',
+  seq: 50,
+  time: 2950,
+  data: { content: [{ type: 'text', text: '<goal_round>' }], source: { kind: 'goal', goalId: 'goal-3', revision: 1, round: 1 } },
+});
+assert.equal(projectionDef.wire.view(state).rounds, 1, 'first round of new built-in goal shows as round 1');
+
 // 2) research_goal tool arms the built-in goal loop.
 const rootAgent = { id: 'a1', session: { header: { origin: 'root' } } };
 const goalOut = await tools.research_goal.execute({ action: 'set', goal: 'G', criteria: 'C' }, { agent: rootAgent });
@@ -359,6 +456,7 @@ subagentsStub = {
     };
   },
 };
+handleState = state;
 const expertOut = await tools.expert_review.execute(
   { expert: '反方审稿人', question: '结论可靠吗？', context: '证据', focus: '样本量' },
   { agent: { id: 'a1', session: { header: { origin: 'root' } } }, signal: new AbortController().signal },
@@ -367,6 +465,8 @@ assert.equal(expertOut.ok, true);
 assert.equal(expertOut.text, '专家意见文本');
 assert.equal(started.provider, 'spawn');
 assert.equal(started.delivery, 'caller');
+assert.ok(started.prompt[0].text.includes('当前研究状态（自动附带）'), 'expert prompt carries auto research context');
+assert.ok(started.prompt[0].text.includes('新目标'), 'auto context includes current goal');
 
 // Expert children cannot spawn more experts.
 const childOut = await tools.expert_review.execute(
