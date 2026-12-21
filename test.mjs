@@ -320,7 +320,8 @@ fresh = projectionDef.apply(fresh, {
     updatedAt: 10,
   },
 });
-assert.equal(fresh.goal.text, '持续研究目标：X');
+assert.equal(fresh.goal.text, 'X', 'continuous-loop wording is split back into the bubble text');
+assert.equal(fresh.goal.criteria, '');
 assert.equal(fresh.goal.status, 'active');
 assert.equal(fresh.goal.origin, 'goal');
 
@@ -419,6 +420,95 @@ state = fold({
   data: { content: [{ type: 'text', text: '<goal_round>' }], source: { kind: 'goal', goalId: 'goal-3', revision: 1, round: 1 } },
 });
 assert.equal(projectionDef.wire.view(state).rounds, 1, 'first round of new built-in goal shows as round 1');
+
+// 1j) Goal-round prompts and external goal edits keep the bubble aligned with the driven objective.
+const roundPrompt = (objective, round) =>
+  `<goal_round>\nObjective: ${JSON.stringify(objective)}\nRound: ${round}/1000000\n\nContinue working.`;
+let synced = projectionDef.apply(projectionDef.init({}, 0), {
+  type: 'user/message',
+  seq: 1,
+  time: 100,
+  data: {
+    content: [{ type: 'text', text: roundPrompt('持续研究目标：目标一\n成功标准：标准一\n工作方式：持续推进', 1) }],
+    source: { kind: 'goal', goalId: 'g1', revision: 1, round: 1 },
+  },
+});
+assert.equal(synced.goal.text, '目标一', 'goal round syncs the bubble text when no goal was set');
+assert.equal(synced.goal.criteria, '标准一', 'goal round syncs the criteria');
+assert.equal(synced.goal.origin, 'goal');
+assert.equal(projectionDef.wire.view(synced).rounds, 1);
+assert.equal(projectionDef.wire.view(synced).messages.length, 0, 'goal round prompt stays out of the group chat');
+// The driver's Objective changed (e.g. edited outside research_goal) and the model never called set.
+synced = projectionDef.apply(synced, {
+  type: 'user/message',
+  seq: 2,
+  time: 200,
+  data: {
+    content: [{ type: 'text', text: roundPrompt('持续研究目标：目标二\n成功标准：标准二\n工作方式：持续推进', 2) }],
+    source: { kind: 'goal', goalId: 'g1', revision: 2, round: 2 },
+  },
+});
+assert.equal(synced.goal.text, '目标二', 'round prompt reflects an externally changed objective');
+assert.equal(synced.goal.criteria, '标准二');
+assert.equal(projectionDef.wire.view(synced).rounds, 2);
+// JSON escaping inside the Objective (quotes, punctuation used by the guide).
+synced = projectionDef.apply(synced, {
+  type: 'user/message',
+  seq: 3,
+  time: 300,
+  data: {
+    content: [{ type: 'text', text: roundPrompt('持续研究目标：用 action="next" 推进\n成功标准：含"引号"的判据\n工作方式：x', 3) }],
+    source: { kind: 'goal', goalId: 'g1', revision: 3, round: 3 },
+  },
+});
+assert.equal(synced.goal.text, '用 action="next" 推进', 'escaped quotes are decoded');
+assert.equal(synced.goal.criteria, '含"引号"的判据');
+// A bare legacy prompt without an Objective line still only counts the round.
+const beforeLegacy = synced;
+synced = projectionDef.apply(synced, {
+  type: 'user/message',
+  seq: 4,
+  time: 400,
+  data: { content: [{ type: 'text', text: '<goal_round>' }], source: { kind: 'goal', goalId: 'g1', revision: 4, round: 4 } },
+});
+assert.equal(synced.goal.text, beforeLegacy.goal.text, 'legacy prompt leaves the goal untouched');
+assert.equal(synced.goal.criteria, beforeLegacy.goal.criteria);
+assert.equal(projectionDef.wire.view(synced).rounds, 4);
+// A goal/change edit with the continuous-loop wording keeps text/criteria aligned too.
+synced = projectionDef.apply(synced, {
+  type: 'goal/change',
+  seq: 5,
+  time: 500,
+  data: {
+    kind: 'goal/change',
+    version: 1,
+    operation: 'edit',
+    goal: { id: 'g1', revision: 5, objective: '持续研究目标：外部改写\n成功标准：外部标准\n工作方式：x', phase: 'active', maxGoalRounds: 1000000 },
+    roundsStarted: 4,
+    createdAt: 1,
+    updatedAt: 500,
+  },
+});
+assert.equal(synced.goal.text, '外部改写', 'external goal edit syncs the bubble text');
+assert.equal(synced.goal.criteria, '外部标准');
+assert.equal(projectionDef.apply(synced, {
+  type: 'user/message',
+  seq: 6,
+  time: 600,
+  data: { content: [{ type: 'text', text: roundPrompt('持续研究目标：目标一\n成功标准：标准一\n工作方式：持续推进', 5) }], source: { kind: 'goal', goalId: 'g1', revision: 6, round: 5 } },
+}).goal.text, '目标一', 'a later round can sync back');
+// Fresh session adopting a plain (non-plugin) goal objective.
+const plain = projectionDef.apply(projectionDef.init({}, 0), {
+  type: 'user/message',
+  seq: 1,
+  time: 100,
+  data: {
+    content: [{ type: 'text', text: roundPrompt('普通目标', 1) }],
+    source: { kind: 'goal', goalId: 'g2', revision: 1, round: 1 },
+  },
+});
+assert.equal(plain.goal.text, '普通目标', 'plain objective is kept as bubble text');
+assert.equal(plain.goal.criteria, '');
 
 // 2) research_goal tool arms the built-in goal loop.
 const rootAgent = { id: 'a1', session: { id: 's1', header: { origin: 'root' } } };
