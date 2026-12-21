@@ -1,9 +1,9 @@
 {
   "name": "dsh-research-team",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
-  "description": "Research Team: a goal bubble plus a WeChat-style group chat where expert subagents review the research agent's work inside the same conversation.",
+  "description": "Research Team: a goal bubble plus a WeChat-style group chat where expert subagents review and propose research directions from the world frontier; includes a frontier radar and a research-direction ledger.",
   "main": "./lib/index.js",
   "scripts": {
     "test": "node test.mjs"
@@ -44,6 +44,8 @@
     "dsh-plugin",
     "research",
     "subagent",
-    "review"
+    "review",
+    "frontier",
+    "direction"
   ]
 }

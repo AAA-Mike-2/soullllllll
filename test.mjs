@@ -15,6 +15,7 @@ let goalsStub;
 const goalCalls = [];
 let handleState;
 let guardFn;
+const statusHandlers = [];
 
 const ctx = {
   tools: {
@@ -51,6 +52,10 @@ const ctx = {
     return undefined;
   },
   effect() { return () => {}; },
+  on(event, fn) {
+    if (event === 'agent/status') statusHandlers.push(fn);
+    return () => {};
+  },
 };
 
 goalsStub = {
@@ -99,7 +104,7 @@ mod.apply(ctx);
 
 assert.ok(projectionDef, 'projection registered');
 assert.ok(sectionDef, 'systemPrompt section registered');
-assert.deepEqual(Object.keys(tools).sort(), ['expert_review', 'research_goal']);
+assert.deepEqual(Object.keys(tools).sort(), ['expert_review', 'frontier_radar', 'research_direction', 'research_goal']);
 assert.ok(
   sectionDef.text({ agent: { session: { header: { origin: 'root' } } } }).includes('持续研究循环'),
   'guide text mentions continuous loop',
@@ -699,5 +704,323 @@ const childOut = await tools.expert_review.execute(
   { agent: { session: { header: { origin: 'subagent' } } } },
 );
 assert.equal(childOut.ok, false);
+
+// 4) 0.3.4 safety valve: zero-progress streaks, auto-pause notice and resume reset.
+const applyEv = (s, e) => projectionDef.apply(s, e);
+const goalRoundEvent = (seq, round, goalId = 'gV') => ({
+  type: 'user/message',
+  seq,
+  time: 10 + seq * 10,
+  data: {
+    content: [{ type: 'text', text: '<goal_round>' }],
+    source: { kind: 'goal', goalId, revision: 1, round },
+  },
+});
+const turnEndEvent = (seq) => ({
+  type: 'turn/end',
+  seq,
+  time: 10 + seq * 10,
+  data: { reason: { kind: 'completed' } },
+});
+let valve = projectionDef.init({}, 0);
+valve = applyEv(valve, {
+  type: 'user/message',
+  seq: 1,
+  time: 10,
+  data: { content: [{ type: 'text', text: '持续改进研究小组' }], source: { kind: 'user' } },
+});
+assert.equal(valve.progress.streak, 0, 'new task starts with a clean streak');
+valve = applyEv(valve, goalRoundEvent(2, 1));
+assert.equal(valve.progress.round, 1, 'goal round 1 starts a fresh round tracker');
+assert.equal(valve.progress.evaluated, false);
+valve = applyEv(valve, {
+  type: 'tool/call',
+  seq: 3,
+  time: 40,
+  data: { callId: 'c1', name: 'read_file', arguments: '{}' },
+});
+assert.equal(valve.progress.work, false, 'tool call alone is pending work');
+valve = applyEv(valve, {
+  type: 'tool/result',
+  seq: 4,
+  time: 45,
+  data: { message: { role: 'tool', toolCallId: 'c1', content: [{ type: 'text', text: 'ok' }], isError: false } },
+});
+assert.equal(valve.progress.work, true, 'successful substantive tool result marks work');
+valve = applyEv(valve, turnEndEvent(5));
+assert.equal(valve.progress.streak, 0, 'substantive work resets the streak');
+assert.equal(valve.progress.round, 0, 'turn/end closes the round tracker');
+assert.equal(valve.progress.work, false);
+valve = applyEv(valve, goalRoundEvent(6, 2));
+valve = applyEv(valve, turnEndEvent(7));
+assert.equal(valve.progress.streak, 1, 'empty round increments the streak');
+valve = applyEv(valve, goalRoundEvent(8, 3));
+valve = applyEv(valve, turnEndEvent(9));
+valve = applyEv(valve, goalRoundEvent(10, 4));
+valve = applyEv(valve, turnEndEvent(11));
+assert.equal(valve.progress.streak, 3, 'three empty rounds reach the limit');
+assert.equal(projectionDef.wire.view(valve).progress.streak, 3);
+assert.equal(projectionDef.wire.view(valve).progress.limit, 3);
+valve = applyEv(valve, {
+  type: 'goal/change',
+  seq: 11,
+  time: 200,
+  data: {
+    kind: 'goal/change',
+    version: 1,
+    operation: 'pause',
+    goal: { id: 'gV', revision: 2, objective: '持续研究目标：持续改进研究小组', phase: 'paused', maxGoalRounds: 1000000 },
+    roundsStarted: 4,
+    createdAt: 1,
+    updatedAt: 200,
+  },
+});
+assert.equal(valve.progress.autoPaused, true, 'pause at the limit is marked auto-paused');
+assert.equal(projectionDef.wire.view(valve).goal.status, 'paused');
+const valveView = projectionDef.wire.view(valve);
+assert.equal(valveView.progress.autoPaused, true);
+const systemMsg = valveView.messages[valveView.messages.length - 1];
+assert.equal(systemMsg.role, 'system', 'auto-pause posts a centered notice');
+assert.ok(systemMsg.text.includes('已自动暂停'), systemMsg.text);
+valve = applyEv(valve, {
+  type: 'goal/change',
+  seq: 12,
+  time: 210,
+  data: {
+    kind: 'goal/change',
+    version: 1,
+    operation: 'resume',
+    goal: { id: 'gV', revision: 3, objective: '持续研究目标：持续改进研究小组', phase: 'active', maxGoalRounds: 1000000 },
+    roundsStarted: 4,
+    createdAt: 1,
+    updatedAt: 210,
+  },
+});
+assert.equal(valve.goal.status, 'active');
+assert.equal(valve.progress.streak, 0, 'resume clears the streak');
+assert.equal(valve.progress.autoPaused, false);
+const valveView2 = projectionDef.wire.view(valve);
+assert.ok(valveView2.messages[valveView2.messages.length - 1].text.includes('研究循环已恢复'));
+// A manual pause below the limit is NOT marked as auto-paused.
+let manual = projectionDef.init({}, 0);
+manual = applyEv(manual, {
+  type: 'goal/change',
+  seq: 1,
+  time: 10,
+  data: {
+    kind: 'goal/change',
+    version: 1,
+    operation: 'create',
+    goal: { id: 'gM', revision: 1, objective: '持续研究目标：手动暂停测试', phase: 'active', maxGoalRounds: 1000000 },
+    roundsStarted: 1,
+    createdAt: 1,
+    updatedAt: 10,
+  },
+});
+manual = applyEv(manual, {
+  type: 'goal/change',
+  seq: 2,
+  time: 20,
+  data: {
+    kind: 'goal/change',
+    version: 1,
+    operation: 'pause',
+    goal: { id: 'gM', revision: 2, objective: '持续研究目标：手动暂停测试', phase: 'paused', maxGoalRounds: 1000000 },
+    roundsStarted: 1,
+    createdAt: 1,
+    updatedAt: 20,
+  },
+});
+assert.equal(manual.progress.autoPaused, false, 'manual pause is not auto-pause');
+assert.equal(projectionDef.wire.view(manual).messages.length, 0, 'manual pause adds no system notice');
+
+// 5) Duplicate next questions and bookkeeping calls do not count as fresh progress.
+let dup = projectionDef.init({}, 0);
+dup = applyEv(dup, {
+  type: 'user/message',
+  seq: 1,
+  time: 10,
+  data: { content: [{ type: 'text', text: '新研究课题' }], source: { kind: 'user' } },
+});
+dup = applyEv(dup, goalRoundEvent(2, 1, 'gD'));
+dup = applyEv(dup, {
+  type: 'tool/call',
+  seq: 3,
+  time: 40,
+  data: { callId: 'n1', name: 'research_goal', arguments: JSON.stringify({ action: 'next', question: '如何提升长文本准确率？' }) },
+});
+assert.equal(dup.progress.newQuestion, true, 'fresh next question counts');
+assert.equal(dup.progress.duplicateQuestion, false);
+dup = applyEv(dup, turnEndEvent(4));
+assert.equal(dup.progress.streak, 0, 'fresh next question resets the streak');
+dup = applyEv(dup, goalRoundEvent(5, 2, 'gD'));
+dup = applyEv(dup, {
+  type: 'tool/call',
+  seq: 6,
+  time: 70,
+  data: { callId: 'n2', name: 'research_goal', arguments: JSON.stringify({ action: 'next', question: '如何提升长文本准确率' }) },
+});
+assert.equal(dup.progress.duplicateQuestion, true, 'reworded duplicate is detected');
+assert.equal(dup.progress.newQuestion, false);
+dup = applyEv(dup, turnEndEvent(7));
+assert.equal(dup.progress.streak, 1, 'duplicate next question does not reset the streak');
+const atDupEnd = dup;
+assert.strictEqual(projectionDef.apply(atDupEnd, turnEndEvent(7)), atDupEnd, 'replayed turn/end keeps reference');
+let bk = projectionDef.init({}, 0);
+bk = applyEv(bk, { type: 'tool/call', seq: 1, time: 10, data: { callId: 'b1', name: 'todo_write', arguments: '{}' } });
+assert.equal(bk.progress.work, false, 'bookkeeping tool does not count as work');
+bk = applyEv(bk, { type: 'tool/call', seq: 2, time: 20, data: { callId: 'b2', name: 'read_file', arguments: '{}' } });
+assert.equal(bk.progress.work, false, 'pending call does not yet mark work');
+bk = applyEv(bk, {
+  type: 'tool/result',
+  seq: 3,
+  time: 25,
+  data: { message: { role: 'tool', toolCallId: 'b2', content: [{ type: 'text', text: 'ok' }], isError: false } },
+});
+assert.equal(bk.progress.work, true, 'successful substantive result marks work');
+
+// 6) Tool next warns on duplicate; host auto-pause pauses the built-in goal at idle.
+handleState = {
+  goal: null,
+  rounds: 0,
+  roundBase: 0,
+  roundGoalId: '',
+  messages: [],
+  pending: {},
+  progress: { ...projectionDef.init({}, 0).progress, seenQuestions: ['下一轮问题'] },
+};
+const dupOut = await tools.research_goal.execute({ action: 'next', question: '下一轮问题' }, { agent: rootAgent });
+assert.ok(dupOut.text.includes('重复'), dupOut.text);
+handleState = {
+  goal: { id: 'goal-1', text: 'G', criteria: 'C', status: 'active', updatedAt: 1, origin: 'goal' },
+  rounds: 1,
+  roundBase: 0,
+  roundGoalId: '',
+  messages: [],
+  pending: {},
+  progress: { ...projectionDef.init({}, 0).progress, streak: 3, evaluated: true, round: 0 },
+};
+goalsStub.current = {
+  id: 'goal-1',
+  revision: 7,
+  objective: '持续研究目标：G',
+  phase: 'active',
+  activation: 'armed',
+  maxGoalRounds: 1000000,
+  roundsStarted: 3,
+};
+assert.ok(statusHandlers.length > 0, 'agent/status listener registered');
+statusHandlers[0]({ agent: rootAgent, status: 'idle' });
+assert.equal(goalsStub.current.phase, 'paused', 'idle at the streak limit pauses the built-in goal');
+assert.ok(
+  goalCalls.some((call) => call[0] === 'pause' && call[1] && call[1].revision === 7),
+  'pause called with the current goal ref',
+);
+goalsStub.current = {
+  ...savedGoal,
+  id: 'goal-1',
+  revision: 8,
+  objective: '持续研究目标：G',
+  phase: 'active',
+  activation: 'armed',
+  maxGoalRounds: 1000000,
+  roundsStarted: 3,
+};
+handleState = { ...handleState, progress: { ...projectionDef.init({}, 0).progress, streak: 2 } };
+statusHandlers[0]({ agent: rootAgent, status: 'idle' });
+assert.equal(goalsStub.current.phase, 'active', 'below the limit the loop keeps running');
+
+// 7) 0.4.0 frontier radar, direction ledger and expert modes.
+let radarState = projectionDef.init({}, 0);
+radarState = applyEv(radarState, {
+  type: 'tool/call',
+  seq: 1,
+  time: 100,
+  data: {
+    callId: 'r1',
+    name: 'frontier_radar',
+    arguments: JSON.stringify({
+      action: 'set',
+      trends: [
+        { title: '长上下文注意力压缩', why: '主流路线转向稀疏/检索增强', source: 'arXiv 2025' },
+        { title: '长上下文注意力压缩', why: '重复条目应被去重' },
+      ],
+    }),
+  },
+});
+assert.equal(radarState.frontier.trends.length, 1, 'frontier trends dedupe by title');
+assert.equal(radarState.frontier.trends[0].title, '长上下文注意力压缩');
+radarState = applyEv(radarState, {
+  type: 'tool/call',
+  seq: 2,
+  time: 200,
+  data: {
+    callId: 'r2',
+    name: 'frontier_radar',
+    arguments: JSON.stringify({ action: 'add', trend: { title: '状态空间模型', why: '线性复杂度' } }),
+  },
+});
+assert.equal(radarState.frontier.trends.length, 2, 'frontier add appends');
+assert.equal(projectionDef.wire.view(radarState).frontier.trends.length, 2, 'frontier projected to client');
+const radarOut = await tools.frontier_radar.execute({ action: 'add', trends: [{ title: 'T' }] }, { agent: rootAgent });
+assert.equal(radarOut.ok, true);
+const radarSub = await tools.frontier_radar.execute({ action: 'add', trends: [{ title: 'T' }] }, { agent: { session: { header: { origin: 'subagent' } } } });
+assert.equal(radarSub.ok, false, 'subagent cannot write frontier radar');
+
+let dirState = projectionDef.init({}, 0);
+dirState = applyEv(dirState, {
+  type: 'tool/call',
+  seq: 1,
+  time: 100,
+  data: {
+    callId: 'd1',
+    name: 'research_direction',
+    arguments: JSON.stringify({
+      action: 'propose',
+      title: '稀疏注意力+检索混合架构',
+      why: '兼顾精度与成本',
+      evidence: '论文 A 2025',
+      feasibility: 4,
+      novelty: 5,
+      proposedBy: '领域前沿专家',
+    }),
+  },
+});
+assert.equal(dirState.directions.length, 1, 'direction proposed');
+assert.equal(dirState.directions[0].feasibility, 4);
+assert.equal(dirState.directions[0].novelty, 5);
+assert.equal(dirState.directions[0].status, 'open');
+assert.equal(dirState.messages.length, 1, 'direction announced in group chat');
+assert.equal(dirState.messages[0].kind, 'direction');
+assert.equal(dirState.messages[0].role, 'expert');
+assert.ok(dirState.messages[0].text.includes('【新研究方向】'));
+dirState = applyEv(dirState, {
+  type: 'tool/call',
+  seq: 2,
+  time: 200,
+  data: { callId: 'd2', name: 'research_direction', arguments: JSON.stringify({ action: 'adopt', title: '稀疏注意力+检索混合架构' }) },
+});
+assert.equal(dirState.directions[0].status, 'adopted', 'direction adopt marks status');
+assert.equal(projectionDef.wire.view(dirState).directions[0].status, 'adopted');
+const dirOut = await tools.research_direction.execute({ action: 'propose', title: 'X' }, { agent: rootAgent });
+assert.equal(dirOut.ok, true);
+const dirSub = await tools.research_direction.execute({ action: 'propose', title: 'X' }, { agent: { session: { header: { origin: 'subagent' } } } });
+assert.equal(dirSub.ok, false, 'subagent cannot write direction ledger');
+
+let modeStarted;
+subagentsStub = {
+  async startActivation(spec) {
+    modeStarted = spec;
+    return { result: Promise.resolve({ output: [{ type: 'text', text: '新方向：Y' }] }), dispose: async () => {} };
+  },
+};
+handleState = dirState;
+const proposeOut = await tools.expert_review.execute(
+  { expert: '领域前沿专家', question: '提出新方向', mode: 'propose' },
+  { agent: { id: 'a1', session: { header: { origin: 'root' } } }, signal: new AbortController().signal },
+);
+assert.equal(proposeOut.ok, true);
+assert.ok(modeStarted.prompt[0].text.includes('主动提出'), 'propose mode prompt guides direction proposals');
+assert.ok(modeStarted.prompt[0].text.includes('web_search'), 'propose mode allows literature search');
 
 console.log('ALL TESTS PASSED');
