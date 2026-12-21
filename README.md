@@ -4,6 +4,9 @@ DeepSeek Harness 插件：在会话输入框上方固定【预期目标】气泡
 
 ## 功能
 
+- **每轮必评审（0.5.0）**：投影记录本轮是否已成功召请专家（`progress.reviewed`）；`research_goal conclusion` / `next` 在未评审时会在返回文本中提醒先调用 `expert_review`；每轮结束结算未评审次数（`missedReviewStreak`），主研究员系统提示的动态状态区会持续提醒"本轮尚未召请专家评审 / 已连续 N 轮未召请"。
+- **专家新方向自动入账（0.5.0）**：`expert_review` 的 `propose` / `survey` 提示要求专家在回复末尾追加 ```directions JSON 数组代码块；专家返回后宿主自动解析并登记进 `research_direction` 台账、在群聊发出 `direction` 气泡（提出者记为专家），不需要主研究员二次抄录。方向去重改为相似度判断（改写/近义标题不会重复堆积）。
+- **实时状态注入（0.5.0）**：主研究员的系统提示在静态指引后追加"研究小组实时状态"（自动生成）：未评审提醒、前沿雷达条数与最近更新时间（超过 24 小时提示刷新）、雷达条目摘要、待决策/已采纳方向。前端标题栏新增"缺评审 N 轮"，前沿卡片显示更新时间。
 - **预期目标气泡**：在 `conversation.input.dock`（输入框上方、全宽）显示目标、成功标准与状态（进行中 / 已达成）。
 - **研究小组群聊**：最多显示最近 200 条消息，气泡区分用户（绿色，靠右）、研究员（蓝色，靠左）、专家（黄色，靠左）；可折叠，折叠时在标题栏显示最新消息预览。
 - **专家评审与前沿选题（0.4.0）**：研究助手通过 `expert_review` 工具召请独立子智能体（provider `spawn`，`delivery: 'caller'`）以专家身份工作，结果以专家气泡出现在群聊，同时返回给研究助手继续研究。支持四种模式：`review`（默认，评审当前工作与结论）、`propose`（基于世界前沿文献主动提出 1-3 个新研究方向，含标题/理由/文献依据/可行性与新颖性评分）、`survey`（调研某方向的世界前沿现状）、`redteam`（反方审稿人，寻找可证伪当前结论的证据）。专家允许按需调用检索/阅读工具（最多 4 步），工具调用不进入群聊。每轮至少召请一次，并尽量让一位专家以 `propose` 模式提出下一轮新方向。
@@ -37,14 +40,14 @@ DeepSeek Harness 插件：在会话输入框上方固定【预期目标】气泡
 
 ## 安装
 
-分发包（`dsh-research-team-package` 文件夹或 zip）内置 `dsh-research-team-0.4.0.tgz`、一键安装脚本 `install.ps1` / `install.cmd` 与加载说明 `README.md`。安装方式三选一：
+分发包（`dsh-research-team-package` 文件夹或 zip）内置 `dsh-research-team-0.5.0.tgz`、一键安装脚本 `install.ps1` / `install.cmd` 与加载说明 `README.md`。安装方式三选一：
 
 1. **一键脚本（Windows）**：双击 `install.cmd`，或在 PowerShell 中运行 `powershell -ExecutionPolicy Bypass -File install.ps1`。脚本通过 DeepSeek Harness 自带的 `dsh plugin --profile <profile> add <tgz>` 安装，完成后重启 DeepSeek Harness 生效。
 2. **桌面端界面**：打开「插件」页 → 添加插件，选择解压后的 `dsh-research-team-package` 中的 tgz（或让智能体调用 `plugin_manager install_bundle`，target 传 tgz 的绝对路径）。
 3. **dsh CLI**：
 
 ```powershell
-dsh plugin --profile desktop add "D:\path\to\dsh-research-team-0.4.0.tgz"
+dsh plugin --profile desktop add "D:\path\to\dsh-research-team-0.5.0.tgz"
 ```
 
 卸载：`install.ps1 -Uninstall`，或 `dsh plugin --profile desktop remove dsh-research-team`。

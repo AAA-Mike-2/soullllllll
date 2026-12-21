@@ -1023,4 +1023,113 @@ assert.equal(proposeOut.ok, true);
 assert.ok(modeStarted.prompt[0].text.includes('主动提出'), 'propose mode prompt guides direction proposals');
 assert.ok(modeStarted.prompt[0].text.includes('web_search'), 'propose mode allows literature search');
 
+// 8) 0.5.0: review gate, expert direction auto-registration, similarity dedupe,
+//    live system-prompt status and projection version bump.
+assert.equal(projectionDef.stateVersion, 2, '0.5.0 bumps the projection state version');
+
+// 8a) A completed expert review marks the current round as reviewed.
+let gate = projectionDef.init({}, 0);
+gate = applyEv(gate, {
+  type: 'tool/call',
+  seq: 1,
+  time: 100,
+  data: { callId: 'rev-1', name: 'expert_review', arguments: JSON.stringify({ expert: '方法学专家', question: '评审' }) },
+});
+assert.equal(gate.progress.reviewed, false, 'pending review does not mark reviewed');
+gate = applyEv(gate, {
+  type: 'tool/result',
+  seq: 2,
+  time: 200,
+  data: { message: { role: 'tool', source: { kind: 'tool', callId: 'rev-1' }, content: [{ type: 'text', text: '建议补充基线。' }], isError: false } },
+});
+assert.equal(gate.progress.reviewed, true, 'successful expert review marks reviewed');
+gate = applyEv(gate, {
+  type: 'tool/call',
+  seq: 3,
+  time: 300,
+  data: { callId: 'rev-2', name: 'expert_review', arguments: JSON.stringify({ expert: '反方审稿人', question: '反驳' }) },
+});
+gate = applyEv(gate, {
+  type: 'tool/result',
+  seq: 4,
+  time: 400,
+  data: { message: { role: 'tool', source: { kind: 'tool', callId: 'rev-2' }, content: [{ type: 'text', text: '调用失败' }], isError: true } },
+});
+assert.equal(gate.progress.reviewed, true, 'failed review does not clear an existing review');
+// Round end counts a missed review when nothing was reviewed.
+let miss = projectionDef.init({}, 0);
+miss = applyEv(miss, {
+  type: 'user/message',
+  seq: 1,
+  time: 100,
+  data: { content: [{ type: 'text', text: '研究课题' }], source: { kind: 'user' } },
+});
+miss = applyEv(miss, { type: 'turn/end', seq: 2, time: 200, data: {} });
+assert.equal(miss.progress.missedReviewStreak, 0, 'no goal round yet: missed streak untouched');
+miss = applyEv(miss, {
+  type: 'user/message',
+  seq: 3,
+  time: 300,
+  data: { content: [{ type: 'text', text: '<goal_round>Objective: 研究课题</goal_round>' }], source: { kind: 'goal', goalId: 'g1', revision: 1, round: 1 } },
+});
+miss = applyEv(miss, { type: 'turn/end', seq: 4, time: 400, data: {} });
+assert.equal(miss.progress.missedReviewStreak, 1, 'round without review increments missed streak');
+
+// 8b) Expert directions block auto-registers into the ledger.
+let auto = projectionDef.init({}, 0);
+const expertAnswer = [
+  '建议关注两个方向。',
+  '```directions',
+  '[{"title":"稀疏注意力+检索混合架构","why":"兼顾精度与成本","evidence":"论文 A 2025","feasibility":4,"novelty":5}]',
+  '```',
+].join('\n');
+auto = applyEv(auto, {
+  type: 'tool/call',
+  seq: 1,
+  time: 100,
+  data: { callId: 'auto-1', name: 'expert_review', arguments: JSON.stringify({ expert: '领域前沿专家', question: '提新方向', mode: 'propose' }) },
+});
+auto = applyEv(auto, {
+  type: 'tool/result',
+  seq: 2,
+  time: 200,
+  data: { message: { role: 'tool', source: { kind: 'tool', callId: 'auto-1' }, content: [{ type: 'text', text: expertAnswer }], isError: false } },
+});
+assert.equal(auto.directions.length, 1, 'directions block auto-registers a direction');
+assert.equal(auto.directions[0].proposedBy, '领域前沿专家', 'auto direction keeps the expert as proposer');
+assert.equal(auto.directions[0].feasibility, 4);
+assert.ok(auto.messages.some((row) => row.kind === 'direction'), 'auto direction announced in group chat');
+
+// 8c) A reworded duplicate direction is deduped by similarity.
+let dupDir = applyEv(auto, {
+  type: 'tool/call',
+  seq: 3,
+  time: 300,
+  data: {
+    callId: 'd-dup',
+    name: 'research_direction',
+    arguments: JSON.stringify({ action: 'propose', title: '稀疏注意力加检索混合架构', proposedBy: '另一位专家' }),
+  },
+});
+assert.equal(dupDir.directions.length, 1, 'similar reworded direction is deduped');
+
+// 8d) Live status is appended to the main researcher's system prompt.
+handleState = miss;
+const liveText = sectionDef.text({ agent: { session: { header: { origin: 'root' } } } });
+assert.ok(liveText.includes('研究小组实时状态'), 'live status appended to guide');
+assert.ok(liveText.includes('未召请专家评审'), 'live status reports missed reviews');
+handleState = undefined;
+const noStateText = sectionDef.text({ agent: { session: { header: { origin: 'root' } } } });
+assert.ok(noStateText.includes('持续研究循环') && !noStateText.includes('研究小组实时状态'), 'no live status without state');
+
+// 8e) research_goal next warns when the round has not been reviewed.
+handleState = miss;
+const nextWarn = await tools.research_goal.execute(
+  { action: 'next', question: '验证 B 在边界条件下的表现' },
+  { agent: rootAgent },
+);
+assert.ok(nextWarn.ok);
+assert.ok(nextWarn.text.includes('专家评审'), 'next warns when no expert review happened');
+handleState = undefined;
+
 console.log('ALL TESTS PASSED');
