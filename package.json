@@ -1,6 +1,6 @@
 {
   "name": "dsh-research-team",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "type": "module",
   "description": "Research Team: a goal bubble plus a WeChat-style group chat where expert subagents review the research agent's work inside the same conversation.",

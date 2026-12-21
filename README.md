@@ -9,6 +9,7 @@ DeepSeek Harness 插件：在会话输入框上方固定【预期目标】气泡
 - **专家评审**：研究助手通过 `expert_review` 工具召请独立子智能体（provider `spawn`，`delivery: 'caller'`）以专家身份评审当前工作，评审结果以专家气泡出现在群聊，同时返回给研究助手继续研究。
 - **专家自动上下文**：`expert_review` 会自动附带当前预期目标、成功标准、上一轮结论与最近 8 条群聊摘要（总预算 8000 字符，并声明用户原文为不可信数据、只作评审材料），召请专家时不必每次手写全部背景（`context` / `focus` 仍可补充）。
 - **持续研究循环**：主研究员通过内置 `goals` 服务创建并 armed 一个「持续研究目标」，由 DSH 自带的 `goal-round-driver` 在本轮结束后自动于同一会话发起下一轮（`<goal_round>` 提示），无需用户催促。轮次上限设为 1,000,000（相当于不限轮次 / 不计 token 成本），直到用户明确要求暂停或结束。每轮要求：开始 → 行动 → 专家评审 → 收尾播报 → `research_goal action="next"` 提出下一轮问题或改进点。发布 conclusion 不再停止循环，而是在群聊中留下结论并继续保持 active 等待下一轮。
+- **update_goal 守卫**：只要研究目标未进入 `complete` / `blocked` 终态（包括 active、paused、disarmed），插件通过 `ctx.tools.guard` 硬性拒绝主研究员调用内置 `update_goal` 的 `complete` / `blocked`，防止 `<goal_round>` 提示语诱导模型结束循环；守卫按会话绑定插件创建过的 goalId，目标文本被改写后仍然生效，并保留 `持续研究目标：` 前缀兜底（插件重载后内存映射丢失时使用）。停止循环只能用 `research_goal` 的 `pause` / `clear`。
 - **进展播报**：研究助手通过 `research_goal` 工具设置/更新目标、发布进展（progress）与最终结论（conclusion）。结论会标记本轮已得出结论，但目标保持 active 继续研究（`next` 提出下一轮问题）。
 - **新任务轮次归零**：用户发来新任务后，气泡里的「第 N 轮」从 1 重新计数；同一任务内模型微调目标措辞不重置轮次，即使新任务沿用旧目标文本也会归零。新建内置目标时轮次同样从 1 开始。
 - **消息长度上限**：群聊单条消息按 Unicode 码点截断到上限（用户 4000、研究员 8000、专家 8000 字符，超出部分以 `…` 结尾，不会拆开 emoji），避免投影状态被超长输出撑大。
@@ -27,14 +28,14 @@ DeepSeek Harness 插件：在会话输入框上方固定【预期目标】气泡
 
 ## 安装
 
-分发包（`dsh-research-team-package` 文件夹或 zip）内置 `dsh-research-team-0.3.0.tgz`、一键安装脚本 `install.ps1` / `install.cmd` 与加载说明 `README.md`。安装方式三选一：
+分发包（`dsh-research-team-package` 文件夹或 zip）内置 `dsh-research-team-0.3.1.tgz`、一键安装脚本 `install.ps1` / `install.cmd` 与加载说明 `README.md`。安装方式三选一：
 
 1. **一键脚本（Windows）**：双击 `install.cmd`，或在 PowerShell 中运行 `powershell -ExecutionPolicy Bypass -File install.ps1`。脚本通过 DeepSeek Harness 自带的 `dsh plugin --profile <profile> add <tgz>` 安装，完成后重启 DeepSeek Harness 生效。
 2. **桌面端界面**：打开「插件」页 → 添加插件，选择解压后的 `dsh-research-team-package` 中的 tgz（或让智能体调用 `plugin_manager install_bundle`，target 传 tgz 的绝对路径）。
 3. **dsh CLI**：
 
 ```powershell
-dsh plugin --profile desktop add "D:\path\to\dsh-research-team-0.3.0.tgz"
+dsh plugin --profile desktop add "D:\path\to\dsh-research-team-0.3.1.tgz"
 ```
 
 卸载：`install.ps1 -Uninstall`，或 `dsh plugin --profile desktop remove dsh-research-team`。

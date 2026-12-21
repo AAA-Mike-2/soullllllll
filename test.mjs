@@ -14,11 +14,16 @@ let subagentsStub;
 let goalsStub;
 const goalCalls = [];
 let handleState;
+let guardFn;
 
 const ctx = {
   tools: {
     register(tool) {
       tools[tool.name] = tool;
+      return () => {};
+    },
+    guard(fn) {
+      guardFn = fn;
       return () => {};
     },
   },
@@ -416,7 +421,7 @@ state = fold({
 assert.equal(projectionDef.wire.view(state).rounds, 1, 'first round of new built-in goal shows as round 1');
 
 // 2) research_goal tool arms the built-in goal loop.
-const rootAgent = { id: 'a1', session: { header: { origin: 'root' } } };
+const rootAgent = { id: 'a1', session: { id: 's1', header: { origin: 'root' } } };
 const goalOut = await tools.research_goal.execute({ action: 'set', goal: 'G', criteria: 'C' }, { agent: rootAgent });
 assert.equal(goalOut.ok, true);
 assert.ok(goalOut.text.includes('自动续研循环已启动'), goalOut.text);
@@ -444,6 +449,53 @@ assert.equal(goalsStub.current, undefined);
 
 const blocked = await tools.research_goal.execute({ action: 'set', goal: 'G' }, { agent: { session: { header: { origin: 'subagent' } } } });
 assert.equal(blocked.ok, false);
+
+// 2b) Hard guard stops built-in update_goal from ending a research-team loop.
+assert.equal(typeof guardFn, 'function', 'update_goal guard registered');
+const completeCall = {
+  name: 'update_goal',
+  agent: rootAgent,
+  arguments: { goal_id: 'goal-1', revision: 1, action: 'complete' },
+};
+await tools.research_goal.execute({ action: 'set', goal: 'G', criteria: 'C' }, { agent: rootAgent });
+const denied = guardFn(completeCall);
+assert.ok(typeof denied === 'string' && denied.includes('research_goal'), 'complete denied while loop armed');
+assert.ok(
+  guardFn({ ...completeCall, arguments: { ...completeCall.arguments, action: 'blocked' } }),
+  'blocked denied while loop armed',
+);
+assert.equal(
+  guardFn({ ...completeCall, arguments: { ...completeCall.arguments, action: 'edit' } }),
+  undefined,
+  'edit still allowed',
+);
+assert.equal(
+  guardFn({ ...completeCall, arguments: { ...completeCall.arguments, action: 'pause' } }),
+  undefined,
+  'pause still allowed',
+);
+assert.equal(
+  guardFn({ ...completeCall, agent: { session: { header: { origin: 'subagent' } } } }),
+  undefined,
+  'subagents are not guarded',
+);
+assert.equal(guardFn({ ...completeCall, name: 'todo_write' }), undefined, 'other tools are not guarded');
+const savedGoal = goalsStub.current;
+goalsStub.current = { ...savedGoal, id: 'other-goal', objective: '普通目标' };
+assert.equal(guardFn(completeCall), undefined, 'non-research goals are not guarded');
+goalsStub.current = { ...savedGoal, objective: '被改写过的普通目标' };
+assert.ok(
+  typeof guardFn(completeCall) === 'string',
+  'goal id binding still protects a research goal after its objective is reworded',
+);
+goalsStub.current = savedGoal;
+await tools.research_goal.execute({ action: 'pause' }, { agent: rootAgent });
+assert.ok(
+  typeof guardFn(completeCall) === 'string',
+  'paused research goal is still protected from complete',
+);
+await tools.research_goal.execute({ action: 'clear' }, { agent: rootAgent });
+assert.equal(guardFn(completeCall), undefined, 'cleared goal is not guarded');
 
 // 3) expert_review tool with stub subagent.
 let started;
