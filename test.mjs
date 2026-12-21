@@ -510,6 +510,89 @@ const plain = projectionDef.apply(projectionDef.init({}, 0), {
 assert.equal(plain.goal.text, '普通目标', 'plain objective is kept as bubble text');
 assert.equal(plain.goal.criteria, '');
 
+// 1k) 0.3.3 guards: goal-round parse variants, round reset on goal change,
+// origin=user protection and emoji-safe goal truncation.
+let guarded = projectionDef.init({}, 0);
+guarded = projectionDef.apply(guarded, {
+  type: 'user/message',
+  seq: 1,
+  time: 100,
+  data: {
+    content: [{ type: 'text', text: `<goal_round>\nRound: 1/1000000\nObjective: ${JSON.stringify('持续研究目标：目标甲\n成功标准：标准甲\n工作方式：x')}\n</goal_round>` }],
+    source: { kind: 'goal', goalId: 'gA', revision: 1, round: 1 },
+  },
+});
+assert.equal(guarded.goal.text, '目标甲', 'Objective not on the first line is parsed');
+assert.equal(guarded.goal.criteria, '标准甲');
+guarded = projectionDef.apply(guarded, {
+  type: 'user/message',
+  seq: 2,
+  time: 200,
+  data: {
+    content: [{ type: 'text', text: `<goal_round>\nObjective: ${JSON.stringify('旧目标')}\n</goal_round>\n<goal_round>\nObjective: ${JSON.stringify('持续研究目标：目标乙\n成功标准：标准乙\n工作方式：x')}\n</goal_round>` }],
+    source: { kind: 'goal', goalId: 'gA', revision: 2, round: 2 },
+  },
+});
+assert.equal(guarded.goal.text, '目标乙', 'the last <goal_round> block wins');
+assert.equal(guarded.goal.criteria, '标准乙');
+guarded = projectionDef.apply(guarded, {
+  type: 'user/message',
+  seq: 3,
+  time: 300,
+  data: { content: [{ type: 'text', text: '<goal_round>\nObjective: "broken\n</goal_round>' }], source: { kind: 'goal', goalId: 'gA', revision: 3, round: 3 } },
+});
+assert.equal(guarded.goal.text, '目标乙', 'malformed Objective keeps the previous goal');
+assert.equal(projectionDef.wire.view(guarded).rounds, 3, 'the round still moves');
+guarded = projectionDef.apply(guarded, {
+  type: 'user/message',
+  seq: 4,
+  time: 400,
+  data: { content: [{ type: 'text', text: '<goal_round>' }], source: { kind: 'goal', goalId: 'gB', revision: 1, round: 5 } },
+});
+assert.equal(projectionDef.wire.view(guarded).rounds, 1, 'new goalId without create restarts the displayed round');
+guarded = projectionDef.apply(guarded, {
+  type: 'user/message',
+  seq: 5,
+  time: 500,
+  data: { content: [{ type: 'text', text: '<goal_round>' }], source: { kind: 'goal', goalId: 'gB', revision: 2, round: 6 } },
+});
+assert.equal(projectionDef.wire.view(guarded).rounds, 2, 'rounds continue for the same goalId');
+guarded = projectionDef.apply(guarded, {
+  type: 'user/message',
+  seq: 6,
+  time: 600,
+  data: { content: [{ type: 'text', text: '用户的新任务' }], source: { kind: 'user' } },
+});
+assert.equal(guarded.goal.origin, 'user');
+guarded = projectionDef.apply(guarded, {
+  type: 'goal/change',
+  seq: 7,
+  time: 700,
+  data: { kind: 'goal/change', version: 1, operation: 'pause', goal: { id: 'gB', revision: 3, objective: '旧目标', phase: 'paused', maxGoalRounds: 1000000 }, roundsStarted: 6, createdAt: 1, updatedAt: 700 },
+});
+assert.equal(guarded.goal.text, '用户的新任务', 'origin=user bubble is not overwritten by goal/change');
+assert.equal(guarded.goal.criteria, '');
+assert.equal(guarded.goal.status, 'paused', 'status still mirrors the built-in goal');
+guarded = projectionDef.apply(guarded, {
+  type: 'goal/change',
+  seq: 8,
+  time: 800,
+  data: { kind: 'goal/change', version: 1, operation: 'create', goal: { id: 'gC', revision: 1, objective: '持续研究目标：新目标\n成功标准：新标准\n工作方式：x', phase: 'active', maxGoalRounds: 1000000 }, roundsStarted: 0, createdAt: 1, updatedAt: 800 },
+});
+assert.equal(guarded.goal.text, '新目标', 'goal/change create syncs a new objective');
+assert.equal(guarded.goal.criteria, '新标准');
+assert.equal(projectionDef.wire.view(guarded).rounds, 0);
+const emojiGoal = '😀'.repeat(2500);
+guarded = projectionDef.apply(guarded, {
+  type: 'tool/call',
+  seq: 9,
+  time: 900,
+  data: { callId: 'call-20', name: 'research_goal', arguments: JSON.stringify({ action: 'set', goal: emojiGoal, criteria: emojiGoal }) },
+});
+assert.equal(Array.from(guarded.goal.text).length, 2001, 'goal capped at 2000 code points + ellipsis');
+assert.ok(guarded.goal.text.endsWith('…'));
+assert.equal(Array.from(guarded.goal.criteria).length, 2001, 'criteria capped at 2000 code points + ellipsis');
+
 // 2) research_goal tool arms the built-in goal loop.
 const rootAgent = { id: 'a1', session: { id: 's1', header: { origin: 'root' } } };
 const goalOut = await tools.research_goal.execute({ action: 'set', goal: 'G', criteria: 'C' }, { agent: rootAgent });

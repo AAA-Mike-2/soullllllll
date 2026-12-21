@@ -13,6 +13,8 @@ DeepSeek Harness 插件：在会话输入框上方固定【预期目标】气泡
 - **进展播报**：研究助手通过 `research_goal` 工具设置/更新目标、发布进展（progress）与最终结论（conclusion）。结论会标记本轮已得出结论，但目标保持 active 继续研究（`next` 提出下一轮问题）。
 - **新任务轮次归零**：用户发来新任务后，气泡里的「第 N 轮」从 1 重新计数；同一任务内模型微调目标措辞不重置轮次，即使新任务沿用旧目标文本也会归零。新建内置目标时轮次同样从 1 开始。
 - **目标气泡与自动续研对齐**：内置 `goal-round-driver` 的 `<goal_round>` 提示会带出它实际驱动的 `Objective`；插件从提示中解析出「持续研究目标 / 成功标准 / 工作方式」，自动把目标气泡的文案、成功标准与轮次同步为 driver 正在执行的目标——即使模型没有再次调用 `research_goal set`，或目标是在插件之外被改写的（`goal/change` 的 edit/pause/resume）。非插件格式的纯文本目标整段作为目标文案；带引号或转义字符的目标按 JSON 规则解码。
+- **同步优先级与解析守卫（0.3.3）**：`<goal_round>` 只取最后一个块、`Objective:` 可在块内任意行，JSON 字符串不跨行匹配，解析失败或超长（>20000 字符）时保留旧目标；`goal/change` 只有在「新建目标」或气泡目标非用户临时目标（`origin !== 'user'`）时才同步文案与成功标准，暂停/继续/外部编辑不会覆盖用户刚发的新任务；目标与成功标准统一按 2000 码点截断。
+- **轮次按 goalId 归零（0.3.3）**：投影记录当前轮次所属的 `roundGoalId`；当同一个会话出现新的 goalId（即使漏掉了 create 事件），显示轮次从该轮重新计为第 1 轮并重置基准，不再被旧的 `Math.max` 轮次数卡住。
 - **消息长度上限**：群聊单条消息按 Unicode 码点截断到上限（用户 4000、研究员 8000、专家 8000 字符，超出部分以 `…` 结尾，不会拆开 emoji），避免投影状态被超长输出撑大。
 - **群聊样式**：专家头像按角色名取固定颜色并用角色首字，结论 / 进展 / 下一轮问题气泡有独立标签。
 - **任务自动同步**：用户每发来一条新任务（非“继续/好的/谢谢”等承接语、非 `/` 指令）时，气泡立刻以任务原文更新为临时预期目标（进行中）；主研究员随后用 `research_goal(action:"set")` 细化目标与成功标准。重放旧消息不会覆盖已细化的目标。
@@ -29,14 +31,14 @@ DeepSeek Harness 插件：在会话输入框上方固定【预期目标】气泡
 
 ## 安装
 
-分发包（`dsh-research-team-package` 文件夹或 zip）内置 `dsh-research-team-0.3.2.tgz`、一键安装脚本 `install.ps1` / `install.cmd` 与加载说明 `README.md`。安装方式三选一：
+分发包（`dsh-research-team-package` 文件夹或 zip）内置 `dsh-research-team-0.3.3.tgz`、一键安装脚本 `install.ps1` / `install.cmd` 与加载说明 `README.md`。安装方式三选一：
 
 1. **一键脚本（Windows）**：双击 `install.cmd`，或在 PowerShell 中运行 `powershell -ExecutionPolicy Bypass -File install.ps1`。脚本通过 DeepSeek Harness 自带的 `dsh plugin --profile <profile> add <tgz>` 安装，完成后重启 DeepSeek Harness 生效。
 2. **桌面端界面**：打开「插件」页 → 添加插件，选择解压后的 `dsh-research-team-package` 中的 tgz（或让智能体调用 `plugin_manager install_bundle`，target 传 tgz 的绝对路径）。
 3. **dsh CLI**：
 
 ```powershell
-dsh plugin --profile desktop add "D:\path\to\dsh-research-team-0.3.2.tgz"
+dsh plugin --profile desktop add "D:\path\to\dsh-research-team-0.3.3.tgz"
 ```
 
 卸载：`install.ps1 -Uninstall`，或 `dsh plugin --profile desktop remove dsh-research-team`。
@@ -56,7 +58,7 @@ dsh plugin --profile desktop add "D:\path\to\dsh-research-team-0.3.2.tgz"
 node D:\DeepSeek对话\dsh-research-team\test.mjs
 ```
 
-覆盖：事件折叠、消息/工具调用的幂等重放、`turn/end` 中断清理 pending、`research_goal` 与 `expert_review` 工具行为、子会话限制、goal/change 镜像、goal-round 隐藏与轮次累计、`<goal_round>` 的 Objective 解析与气泡同步（无 set、外部改写、JSON 转义、纯文本/旧式提示）、新任务轮次归零（含同文本新任务）、任务内微调不重置、新建内置目标轮次重启、按码点消息截断、专家自动上下文，以及 `research_goal set` 触发内置 goal 服务（create / edit / resume / pause / clear、maxGoalRounds=1000000）。
+覆盖：事件折叠、消息/工具调用的幂等重放、`turn/end` 中断清理 pending、`research_goal` 与 `expert_review` 工具行为、子会话限制、goal/change 镜像、goal-round 隐藏与轮次累计、`<goal_round>` 的 Objective 解析与气泡同步（无 set、外部改写、JSON 转义、纯文本/旧式提示、Objective 不在首行、多个块取最后一个、非法 JSON 保留旧值）、goalId 变化时轮次归零、用户临时目标不被 goal/change 覆盖、新建目标同步新文案、按码点目标/消息截断（含 emoji）、新任务轮次归零（含同文本新任务）、任务内微调不重置、新建内置目标轮次重启、专家自动上下文，以及 `research_goal set` 触发内置 goal 服务（create / edit / resume / pause / clear、maxGoalRounds=1000000）。
 
 ## 目录
 
@@ -82,4 +84,4 @@ dsh-research-team/
 - `systemPrompt` 注入的指引仅对主研究员生效，专家子会话不注入。
 - 自动续研依赖 DSH 内置的 `goals` 服务与 `goal-round-driver`；用户每发来新任务时，主研究员调用 `research_goal set` 会创建/改写并 armed 该内置 goal（`maxGoalRounds: 1000000`）；`pause` / `clear` 会暂停/清除内置 goal 从而停止自动续轮；`resume` 会重新 armed（目标若已 complete 则用同目标新建）。
 - 目标状态来源：`research_goal` 的 action、内置 `goal/change` 事件（phase/activation）与 `goal` 轮次事件（`user/message` source.kind=goal）共同折叠成 `researchTeam` 投影；自动轮次不进入群聊消息列表，只累加 `rounds` 并在气泡标题显示轮次。
-- 续研目标同步：`<goal_round>` 提示（`user/message` source.kind=goal）不进群聊，但会解析其中的 `Objective`（driver 用 `JSON.stringify` 输出）并按「持续研究目标 / 成功标准 / 工作方式」拆分为气泡的 `text` 与 `criteria`，同时累加轮次；`goal/change` 的 `objective` 按同一规则拆分同步，模型未调用 `research_goal set` 时气泡仍与 driver 实际目标一致。
+- 续研目标同步优先级：`<goal_round>` 提示（`user/message` source.kind=goal）不进群聊，但会解析最后一个 `<goal_round>` 块里的 `Objective`（driver 用 `JSON.stringify` 输出）并按「持续研究目标 / 成功标准 / 工作方式」拆分为气泡的 `text` 与 `criteria`，同时累加轮次；`goal/change` 的 `objective` 按同一规则同步，但 `operation` 不是 `create` 且气泡目标 `origin === 'user'`（用户刚发的新任务尚未被模型细化）时只更新状态/轮次、不覆盖文案；目标与成功标准按 2000 码点截断，`Objective` 解析失败时保留旧值。
