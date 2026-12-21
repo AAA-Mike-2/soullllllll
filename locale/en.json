@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Research Team",
+    "description": "Pins an expected-goal bubble above the conversation input and shows a group-chat-style Research Team panel with messages from the user, the research agent, and expert subagents. Adds the research_goal tool (set the goal, publish progress and conclusions) and the expert_review tool (spawn an expert subagent to review current work and return advice). Tool calls stay out of the chat; expert reviews run in separate subagent sessions and consume additional model calls."
+  }
+}
