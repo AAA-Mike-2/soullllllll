@@ -1,0 +1,6 @@
+# dsh-research-team — bundle patch layer.
+# One insert row registers the plugin (host + client bundle).
+- insert:
+    - id: dsh-research-team
+      name: 'dsh-research-team'
+      config: {}
