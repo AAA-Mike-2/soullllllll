@@ -1,4 +1,4 @@
-# dsh-research-team 研究小组
+﻿# dsh-research-team 研究小组
 
 DeepSeek Harness 插件：在会话输入框上方固定【预期目标】气泡，并提供一个微信群聊式的「研究小组」面板——用户、主研究员和研究过程中召请的专家子智能体都在同一条对话里发言，**具体的工具调用不进入群聊**。
 
@@ -8,6 +8,7 @@ DeepSeek Harness 插件：在会话输入框上方固定【预期目标】气泡
 - **专家新方向自动入账（0.5.0）**：`expert_review` 的 `propose` / `survey` 提示要求专家在回复末尾追加 ```directions JSON 数组代码块；专家返回后宿主自动解析并登记进 `research_direction` 台账、在群聊发出 `direction` 气泡（提出者记为专家），不需要主研究员二次抄录。方向去重改为相似度判断（改写/近义标题不会重复堆积）。
 - **实时状态注入（0.5.0）**：主研究员的系统提示在静态指引后追加"研究小组实时状态"（自动生成）：未评审提醒、前沿雷达条数与最近更新时间（超过 24 小时提示刷新）、雷达条目摘要、待决策/已采纳方向。前端标题栏新增"缺评审 N 轮"，前沿卡片显示更新时间。
 - **预期目标气泡**：在 `conversation.input.dock`（输入框上方、全宽）显示目标、成功标准与状态（进行中 / 已达成）。
+- **手动开启窗口（0.5.1）**：空会话也会在输入框上方保留一个「⚙ 手动开启研究小组」入口；已有研究面板时标题栏右侧也有「⚙ 手动开启」按钮。点击后弹出窗口，可填写研究目标与成功标准，一键开启 / 暂停 / 继续 / 清除持续研究循环并实时查看状态（进行中、已暂停、未开启）。前端调用宿主接口 `/api/research-team/{status,start,pause,resume,clear}`（`GET /status?sessionId=…`，其余为 `POST`，请求体 `{ sessionId, goal?, criteria? }`），由宿主直接操作内置 `goals` 服务；接口仅允许主研究员会话（子会话返回 403），不存在的会话返回 404。
 - **研究小组群聊**：最多显示最近 200 条消息，气泡区分用户（绿色，靠右）、研究员（蓝色，靠左）、专家（黄色，靠左）；可折叠，折叠时在标题栏显示最新消息预览。
 - **专家评审与前沿选题（0.4.0）**：研究助手通过 `expert_review` 工具召请独立子智能体（provider `spawn`，`delivery: 'caller'`）以专家身份工作，结果以专家气泡出现在群聊，同时返回给研究助手继续研究。支持四种模式：`review`（默认，评审当前工作与结论）、`propose`（基于世界前沿文献主动提出 1-3 个新研究方向，含标题/理由/文献依据/可行性与新颖性评分）、`survey`（调研某方向的世界前沿现状）、`redteam`（反方审稿人，寻找可证伪当前结论的证据）。专家允许按需调用检索/阅读工具（最多 4 步），工具调用不进入群聊。每轮至少召请一次，并尽量让一位专家以 `propose` 模式提出下一轮新方向。
 - **世界前沿雷达（0.4.0）**：`frontier_radar` 工具维护当前领域的全球前沿进展、主流方法与未解问题（`action="set"` 覆盖 / `"add"` 追加，按标题去重，最多保留 8 条），每条含标题、意义与来源（论文/机构/时间/链接）；同时写入专家自动上下文，并作为群聊面板标题栏与前沿卡片展示。
@@ -40,14 +41,14 @@ DeepSeek Harness 插件：在会话输入框上方固定【预期目标】气泡
 
 ## 安装
 
-分发包（`dsh-research-team-package` 文件夹或 zip）内置 `dsh-research-team-0.5.0.tgz`、一键安装脚本 `install.ps1` / `install.cmd` 与加载说明 `README.md`。安装方式三选一：
+分发包（`dsh-research-team-package` 文件夹或 zip）内置 `dsh-research-team-0.5.1.tgz`、一键安装脚本 `install.ps1` / `install.cmd` 与加载说明 `README.md`。安装方式三选一：
 
 1. **一键脚本（Windows）**：双击 `install.cmd`，或在 PowerShell 中运行 `powershell -ExecutionPolicy Bypass -File install.ps1`。脚本通过 DeepSeek Harness 自带的 `dsh plugin --profile <profile> add <tgz>` 安装，完成后重启 DeepSeek Harness 生效。
 2. **桌面端界面**：打开「插件」页 → 添加插件，选择解压后的 `dsh-research-team-package` 中的 tgz（或让智能体调用 `plugin_manager install_bundle`，target 传 tgz 的绝对路径）。
 3. **dsh CLI**：
 
 ```powershell
-dsh plugin --profile desktop add "D:\path\to\dsh-research-team-0.5.0.tgz"
+dsh plugin --profile desktop add "D:\path\to\dsh-research-team-0.5.1.tgz"
 ```
 
 卸载：`install.ps1 -Uninstall`，或 `dsh plugin --profile desktop remove dsh-research-team`。
@@ -67,7 +68,7 @@ dsh plugin --profile desktop add "D:\path\to\dsh-research-team-0.5.0.tgz"
 node D:\DeepSeek对话\dsh-research-team\test.mjs
 ```
 
-覆盖：事件折叠、消息/工具调用的幂等重放、`turn/end` 中断清理 pending、`research_goal` 与 `expert_review` 工具行为、子会话限制、goal/change 镜像、goal-round 隐藏与轮次累计、`<goal_round>` 的 Objective 解析与气泡同步（无 set、外部改写、JSON 转义、纯文本/旧式提示、Objective 不在首行、多个块取最后一个、非法 JSON 保留旧值）、goalId 变化时轮次归零、用户临时目标不被 goal/change 覆盖、新建目标同步新文案、按码点目标/消息截断（含 emoji）、新任务轮次归零（含同文本新任务）、任务内微调不重置、新建内置目标轮次重启、专家自动上下文，`research_goal set` 触发内置 goal 服务（create / edit / resume / pause / clear、maxGoalRounds=1000000），0.3.4 零进展安全阀：空轮计数自增/实质工具工作或新信息/新问题清零、重复与近似重复问题不算进展、连续 3 轮后 goal/change pause 标记 autoPaused 并发系统提示、resume 清零并恢复提示、手动暂停不误判、`next` 重复告警、agent idle 时宿主自动暂停内置 goal、低于阈值不暂停，以及 0.4.0：前沿雷达 set/add 与去重、研究方向登记/adopt 与群聊 `direction` 气泡、专家 `propose` 模式提示含主动选题与检索指引、子会话写保护。
+覆盖：事件折叠、消息/工具调用的幂等重放、`turn/end` 中断清理 pending、`research_goal` 与 `expert_review` 工具行为、子会话限制、goal/change 镜像、goal-round 隐藏与轮次累计、`<goal_round>` 的 Objective 解析与气泡同步（无 set、外部改写、JSON 转义、纯文本/旧式提示、Objective 不在首行、多个块取最后一个、非法 JSON 保留旧值）、goalId 变化时轮次归零、用户临时目标不被 goal/change 覆盖、新建目标同步新文案、按码点目标/消息截断（含 emoji）、新任务轮次归零（含同文本新任务）、任务内微调不重置、新建内置目标轮次重启、专家自动上下文，`research_goal set` 触发内置 goal 服务（create / edit / resume / pause / clear、maxGoalRounds=1000000），0.3.4 零进展安全阀：空轮计数自增/实质工具工作或新信息/新问题清零、重复与近似重复问题不算进展、连续 3 轮后 goal/change pause 标记 autoPaused 并发系统提示、resume 清零并恢复提示、手动暂停不误判、`next` 重复告警、agent idle 时宿主自动暂停内置 goal、低于阈值不暂停，以及 0.4.0：前沿雷达 set/add 与去重、研究方向登记/adopt 与群聊 `direction` 气泡、专家 `propose` 模式提示含主动选题与检索指引、子会话写保护，以及手动控制接口：`/api/research-team/status|start|pause|resume|clear` 的会话校验、缺目标校验、启动/暂停/继续/清除状态流转与 404/403。
 
 ## 目录
 
