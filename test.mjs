@@ -16,6 +16,12 @@ const goalCalls = [];
 let handleState;
 let guardFn;
 const statusHandlers = [];
+const webRoutes = [];
+let agentsStub = {
+  get(id) { return this.byId && this.byId.get(id); },
+  list() { return this.byId ? [...this.byId.values()] : []; },
+  byId: new Map(),
+};
 
 const ctx = {
   tools: {
@@ -44,11 +50,22 @@ const ctx = {
         systemPrompt: { section(def) { sectionDef = def; return () => {}; } },
         effect(factory) { factory(); return () => {}; },
       });
+    } else if (deps.includes('webServer')) {
+      cb({
+        webServer: {
+          register(route) {
+            webRoutes.push(route);
+            return () => {};
+          },
+        },
+        effect(factory) { factory(); return () => {}; },
+      });
     }
   },
   get(name) {
     if (name === 'subagents') return subagentsStub;
     if (name === 'goals') return goalsStub;
+    if (name === 'agents') return agentsStub;
     return undefined;
   },
   effect() { return () => {}; },
@@ -1131,5 +1148,95 @@ const nextWarn = await tools.research_goal.execute(
 assert.ok(nextWarn.ok);
 assert.ok(nextWarn.text.includes('专家评审'), 'next warns when no expert review happened');
 handleState = undefined;
+
+// 9) Manual-control HTTP route (/api/research-team).
+assert.equal(webRoutes.length, 1, 'webServer route registered');
+assert.equal(webRoutes[0].kind, 'prefix');
+assert.equal(webRoutes[0].path, '/api/research-team');
+
+const subAgent = { id: 'a2', session: { id: 's2', header: { origin: 'subagent' } } };
+agentsStub.byId.set('s1', rootAgent);
+agentsStub.byId.set('s2', subAgent);
+
+function callRoute(method, url, body) {
+  return new Promise((resolve) => {
+    const listeners = {};
+    const req = {
+      method,
+      url,
+      on(event, cb) {
+        (listeners[event] = listeners[event] || []).push(cb);
+        return req;
+      },
+      destroy() {},
+    };
+    const res = {
+      statusCode: 0,
+      headers: {},
+      writeHead(status, headers) {
+        this.statusCode = status;
+        Object.assign(this.headers, headers || {});
+      },
+      end(chunk) {
+        const text = chunk ? String(chunk) : '';
+        resolve({ status: this.statusCode, body: text ? JSON.parse(text) : null });
+      },
+    };
+    webRoutes[0].handler(req, res);
+    if (body !== undefined) {
+      const text = typeof body === 'string' ? body : JSON.stringify(body);
+      for (const cb of listeners.data || []) cb(Buffer.from(text));
+    }
+    for (const cb of listeners.end || []) cb();
+  });
+}
+
+await tools.research_goal.execute({ action: 'clear' }, { agent: rootAgent });
+let routeRes = await callRoute('GET', '/api/research-team/status?sessionId=missing');
+assert.equal(routeRes.status, 404, 'unknown session is 404');
+routeRes = await callRoute('GET', '/api/research-team/status?sessionId=s2');
+assert.equal(routeRes.status, 403, 'subagent session is 403');
+routeRes = await callRoute('GET', '/api/research-team/status?sessionId=s1');
+assert.equal(routeRes.status, 200);
+assert.equal(routeRes.body.ok, true);
+assert.equal(routeRes.body.status.running, false);
+assert.equal(routeRes.body.status.objective, '');
+
+routeRes = await callRoute('POST', '/api/research-team/start', { sessionId: 's1', goal: '  ' });
+assert.equal(routeRes.status, 400, 'empty goal rejected');
+assert.equal(routeRes.body.ok, false);
+
+routeRes = await callRoute('POST', '/api/research-team/start', {
+  sessionId: 's1',
+  goal: '验证手动开启窗口',
+  criteria: '能启动并能暂停',
+});
+assert.equal(routeRes.status, 200);
+assert.equal(routeRes.body.ok, true, JSON.stringify(routeRes.body));
+assert.equal(routeRes.body.status.running, true);
+assert.equal(routeRes.body.status.goal, '验证手动开启窗口');
+assert.equal(routeRes.body.status.criteria, '能启动并能暂停');
+assert.ok(goalsStub.current.objective.includes('验证手动开启窗口'));
+assert.equal(goalsStub.current.activation, 'armed');
+
+routeRes = await callRoute('POST', '/api/research-team/pause', { sessionId: 's1' });
+assert.equal(routeRes.status, 200);
+assert.equal(routeRes.body.ok, true);
+assert.equal(routeRes.body.status.running, false);
+assert.equal(routeRes.body.status.phase, 'paused');
+
+routeRes = await callRoute('POST', '/api/research-team/resume', { sessionId: 's1' });
+assert.equal(routeRes.body.ok, true);
+assert.equal(routeRes.body.status.running, true);
+assert.equal(routeRes.body.status.phase, 'active');
+
+routeRes = await callRoute('POST', '/api/research-team/clear', { sessionId: 's1' });
+assert.equal(routeRes.body.ok, true);
+assert.equal(routeRes.body.status.objective, '');
+assert.equal(routeRes.body.status.running, false);
+assert.equal(goalsStub.current, undefined);
+
+routeRes = await callRoute('POST', '/api/research-team/unknown', { sessionId: 's1' });
+assert.equal(routeRes.status, 404, 'unknown endpoint is 404');
 
 console.log('ALL TESTS PASSED');
