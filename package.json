@@ -1,6 +1,6 @@
-{
+﻿{
   "name": "dsh-research-team",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "private": true,
   "type": "module",
   "description": "Research Team: a goal bubble plus a WeChat-style group chat where expert subagents review and propose research directions from the world frontier; includes a frontier radar and a research-direction ledger.",
